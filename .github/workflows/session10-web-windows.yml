@@ -1,0 +1,289 @@
+# Shiny-lab / Flutter Seminar Session 10
+# Build Web and Windows, deploy GitHub Pages.
+
+name: Session 10 - Build Web, Windows and Deploy Pages
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'lib/session10_main.dart'
+      - '.github/workflows/session10-web-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  FLUTTER_VERSION: '3.50.1'
+
+concurrency:
+  group: session10-multiplatform-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+
+  # ==========================================================
+  # Web版のビルド
+  # ==========================================================
+
+  build-web:
+    name: Build Flutter Web
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    permissions:
+      contents: read
+      pages: read
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v7
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@v5
+
+      - name: Prepare Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Check source files
+        shell: bash
+        run: |
+          flutter --version
+          ls -la lib
+
+          if [ ! -f lib/session10_main.dart ]; then
+            echo "::error::lib/session10_main.dart not found"
+            exit 1
+          fi
+
+      - name: Create Session 10 Web project
+        shell: bash
+        run: |
+          flutter create \
+            --platforms=web \
+            --org org.example \
+            --project-name=session10_quakes \
+            app
+
+          cp lib/session10_main.dart app/lib/main.dart
+
+          cd app
+          flutter pub add 'http:1.6.0' 'material_ui:1.12.0'
+
+      - name: Analyze Dart source
+        working-directory: app
+        run: flutter analyze --no-fatal-infos lib/main.dart
+
+      - name: Build Flutter Web
+        working-directory: app
+        env:
+          BASE_PATH: ${{ steps.pages.outputs.base_path }}
+        shell: bash
+        run: |
+          flutter build web --release \
+            --base-href "${BASE_PATH}/session10/"
+
+      - name: Package Web application
+        working-directory: app/build/web
+        shell: bash
+        run: |
+          test -f index.html
+          zip -r "$GITHUB_WORKSPACE/session10-quakes-web.zip" .
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: session10-quakes-web
+          path: session10-quakes-web.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Prepare GitHub Pages website
+        shell: bash
+        run: |
+          mkdir -p site/session10
+          cp -a app/build/web/. site/session10/
+
+          touch site/.nojekyll
+
+          # Redirect the root URL to Session 10.
+          cat > site/index.html <<'HTML'
+          <!DOCTYPE html>
+          <html lang="ja">
+          <head>
+            <meta charset="UTF-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1.0">
+            <meta http-equiv="refresh" content="0; url=./session10/">
+            <title>Shiny-lab Flutter Seminar</title>
+          </head>
+          <body>
+            <h1>Shiny-lab AI x Flutter</h1>
+            <p><a href="./session10/">第10回 世界の地震データ</a></p>
+          </body>
+          </html>
+          HTML
+
+          test -f site/index.html
+          test -f site/session10/index.html
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@v4
+        with:
+          path: site
+
+  # ==========================================================
+  # Windowsネイティブ版のビルド
+  # ==========================================================
+
+  build-windows:
+    name: Build Flutter Windows x64
+    runs-on: windows-2022
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout source code
+        uses: actions/checkout@v7
+
+      - name: Prepare Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Check Flutter environment
+        run: |
+          flutter --version
+          flutter config --enable-windows-desktop
+          flutter doctor -v
+
+      - name: Create Windows project
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+
+          flutter create --platforms=windows --org org.example --project-name=session10_quakes app
+
+          Copy-Item lib/session10_main.dart app/lib/main.dart -Force
+
+          Set-Location app
+
+          flutter pub add 'http:1.6.0' 'material_ui:1.12.0'
+
+      - name: Analyze Dart source
+        working-directory: app
+        run: flutter analyze --no-fatal-infos lib/main.dart
+
+      - name: Build Windows application
+        working-directory: app
+        run: flutter build windows --release
+
+      - name: Package Windows application
+        shell: pwsh
+        run: |
+          $releaseDir = "app/build/windows/x64/runner/Release"
+
+          if (!(Test-Path "$releaseDir/session10_quakes.exe")) {
+            throw "Windows executable not found."
+          }
+
+          if (!(Test-Path "$releaseDir/flutter_windows.dll")) {
+            throw "Flutter Windows DLL not found."
+          }
+
+          if (!(Test-Path "$releaseDir/data")) {
+            throw "Flutter data directory not found."
+          }
+
+          Compress-Archive `
+            -Path "$releaseDir/*" `
+            -DestinationPath "session10-quakes-windows-x64.zip" `
+            -Force
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: session10-quakes-windows-x64
+          path: session10-quakes-windows-x64.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  # ==========================================================
+  # GitHub Pagesへの自動公開
+  # ==========================================================
+
+  deploy-pages:
+    name: Deploy to GitHub Pages
+    needs: build-web
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+
+    concurrency:
+      group: pages
+      cancel-in-progress: false
+
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+      - name: Show published URL
+        env:
+          PAGE_URL: ${{ steps.deployment.outputs.page_url }}
+        shell: bash
+        run: |
+          BASE_URL="${PAGE_URL%/}"
+
+          echo "## Session 10 Web Application" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "[Open Session 10](${BASE_URL}/session10/)" >> "$GITHUB_STEP_SUMMARY"
+
+  # ==========================================================
+  # GitHub Releasesへの登録
+  # ==========================================================
+
+  publish-release:
+    name: Publish Web and Windows packages
+    needs: [build-web, build-windows]
+    runs-on: ubuntu-24.04
+    if: github.ref == 'refs/heads/main'
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v7
+        with:
+          pattern: session10-quakes-*
+          path: dist
+          merge-multiple: true
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v3
+        with:
+          tag_name: session10-multiplatform-${{ github.run_number }}
+          name: "Session 10 Web and Windows (Build #${{ github.run_number }})"
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/session10-quakes-web.zip
+            dist/session10-quakes-windows-x64.zip
